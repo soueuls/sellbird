@@ -1,8 +1,10 @@
 """Bring your own list in: ``sellbird import people.csv``.
 
 A CSV with a header row. Only ``email`` is required; ``first_name``,
-``last_name`` (or one ``name`` column), ``title``, ``company``, ``phone`` and
-``linkedin_url`` are used when present, under the usual spellings. Each
+``last_name`` (or one ``name`` column), ``title``, ``company``, ``phone``,
+``linkedin_url`` and ``website`` (or ``domain``) are used when present, under
+the usual spellings. A website links the person to that company, so
+``sellbird profile`` reads its site and the signals reach the Writer. Each
 address is checked the same way a found one is, so an imported person is
 labelled verified, risky, invalid or guess, and a guess is never sent to.
 
@@ -19,6 +21,7 @@ import csv
 import io
 import re
 
+from sellbird.models.company import Company
 from sellbird.models.prospect import Prospect
 
 MAX_ROWS = 20_000
@@ -34,7 +37,17 @@ _COLUMNS = {
     "company": ("company", "companyname", "organization", "organisation", "account", "business"),
     "phone": ("phone", "phonenumber", "mobile", "cell", "telephone"),
     "linkedin_url": ("linkedin", "linkedinurl", "linkedinprofile"),
+    "website": ("website", "companywebsite", "domain", "companydomain", "site", "url"),
 }
+_DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+
+
+def _domain(value: str) -> str:
+    """The bare host of a website column ("https://www.acme.example/about"
+    gives "acme.example"), or "" when it isn't one."""
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", (value or "").strip().lower())
+    host = re.split(r"[/?#:]", host, maxsplit=1)[0].removeprefix("www.")
+    return host if _DOMAIN_RE.match(host) else ""
 
 
 def _key(header: str) -> str:
@@ -79,7 +92,8 @@ def read_rows(text: str) -> tuple[list[dict], list[str]]:
             first, _, last = get("name").partition(" ")
         people.append({"email": email, "first_name": first, "last_name": last.strip(),
                        "title": get("title"), "company": get("company"),
-                       "phone": get("phone")[:40], "linkedin_url": get("linkedin_url")})
+                       "phone": get("phone")[:40], "linkedin_url": get("linkedin_url"),
+                       "website": _domain(get("website"))})
     return people, problems
 
 
@@ -107,8 +121,13 @@ async def import_people(state, people: list[dict], *, check=None, dry_run: bool 
         if dry_run:
             counts["added"] += 1
             continue
+        company_id = ""
+        if person.get("website"):
+            company_id = await state.add_company(Company(
+                name=person["company"], domain=person["website"],
+                website=f"https://{person['website']}", source="import"))
         prospect = Prospect(
-            first_name=person["first_name"], last_name=person["last_name"], email=email,
+            company_id=company_id, first_name=person["first_name"], last_name=person["last_name"], email=email,
             email_status=status, email_verified=status == "verified", phone=person["phone"],
             linkedin_url=person["linkedin_url"], title=person["title"], company=person["company"],
             source="import")

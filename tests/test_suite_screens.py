@@ -265,7 +265,8 @@ def test_reading_a_list_keeps_each_address_once_and_says_what_it_left_out():
     people, problems = importer.read_rows("﻿" + CSV)
     assert [p["email"] for p in people] == ["pat@example.com", "gone@example.net", "dead@example.org"]
     assert people[0] == {"email": "pat@example.com", "first_name": "Pat", "last_name": "Lee", "title": "Owner",
-                         "company": "Example Plumbing", "phone": "303-555-0100", "linkedin_url": ""}
+                         "company": "Example Plumbing", "phone": "303-555-0100", "linkedin_url": "",
+                         "website": ""}
     assert problems == ["Row 4: not an email address."]
     assert importer.read_rows("name,phone\nPat,1\n")[1][0].startswith("No email column")
     assert importer.read_rows("email,name\nkit@example.com,Kit Van Dyke\n")[0][0]["last_name"] == "Van Dyke"
@@ -295,6 +296,27 @@ def test_an_import_checks_addresses_skips_the_never_email_list_and_emails_nobody
 
     again = run(importer.import_people(state, people, check=check))
     assert again["added"] == 0 and again["already_here"] == 1
+
+
+def test_a_website_column_links_each_person_to_one_company_for_profiling(tmp_path):
+    rows = ("email,name,company,Website\n"
+            "pat@acme.example,Pat Lee,Acme,https://www.Acme.example/about\n"
+            "kit@acme.example,Kit Ray,Acme,acme.example\n"
+            "sam@other.example,Sam Fox,Other,not a site\n")
+    people, problems = importer.read_rows(rows)
+    assert problems == []
+    assert [p["website"] for p in people] == ["acme.example", "acme.example", ""]
+
+    state = StateManager(str(tmp_path / "sellbird.db"))
+    run(state.init_db())
+    run(importer.import_people(state, people))
+    pat, kit, sam = (run(state.get_prospect_by_email(e))
+                     for e in ("pat@acme.example", "kit@acme.example", "sam@other.example"))
+    assert pat.company_id and pat.company_id == kit.company_id
+    assert sam.company_id == ""
+    acme = run(state.get_company(pat.company_id))
+    assert (acme.name, acme.domain, acme.website, acme.source) == (
+        "Acme", "acme.example", "https://acme.example", "import")
 
 
 def test_an_unchecked_import_is_all_guesses_which_are_never_sent_to(tmp_path):
