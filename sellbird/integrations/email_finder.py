@@ -603,6 +603,44 @@ async def verify_hunter(email: str, api_key: str) -> Optional[dict]:
     return {"status": status, "catch_all": bool(data.get("accept_all"))}
 
 
+TREG_VERIFY_URL = "https://treg.to/call/treg.people.email.verify"
+
+
+async def verify_treg(email: str, token: str) -> Optional[dict]:
+    """Treg (treg.to): one prepaid token, its routed email check tries the
+    cheapest of about twenty verifiers first (ZeroBounce, MillionVerifier and
+    others) and bills only a hit. Decisive routing asks up to two more when a
+    verifier answers unknown, so a verdict is valid or invalid when it can be.
+    The token travels in a header, never in the URL.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=API_TIMEOUT) as client:
+            resp = await client.post(
+                TREG_VERIFY_URL,
+                json={"email": email},
+                headers={"X-Treg-Token": token, "X-Treg-Route-Decisive": "true"},
+            )
+    except httpx.HTTPError as e:
+        logger.debug(f"Treg verify failed for {email}: {_redact(e, token)}")
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    output = data.get("output") if isinstance(data, dict) else None
+    if not isinstance(output, dict):
+        return None
+    status = str(output.get("status") or "").lower().replace("-", "_")
+    if not status and isinstance(output.get("valid"), bool):
+        status = "valid" if output["valid"] else "invalid"
+    catch_all = bool(output.get("catch_all") or output.get("accept_all")) or status in (
+        "catch_all", "accept_all",
+    )
+    return {"status": status, "catch_all": catch_all}
+
+
 async def verify_email_smtp(email: str) -> Optional[bool]:
     """SMTP RCPT check — only trustworthy for small, self-hosted mail servers.
 
@@ -673,18 +711,22 @@ async def _verify_candidate(email: str, mx_type: str, env) -> tuple[Optional[str
     """
     reoon_key = getattr(env, "reoon_api_key", "") if env else ""
     zerobounce_key = getattr(env, "zerobounce_api_key", "") if env else ""
+    treg_token = getattr(env, "treg_token", "") if env else ""
     hunter_key = _hunter_api_key()
 
     catch_all_seen = False
 
     # Big providers: ZeroBounce first (its engine cracks their catch-alls),
-    # then Reoon, then Hunter. SMTP is useless/misleading here.
+    # then Reoon, then Treg (paid per hit, so after the free tiers), then
+    # Hunter. SMTP is useless/misleading here.
     if mx_type in ("google", "microsoft", "gateway"):
         channels = []
         if zerobounce_key:
             channels.append(lambda: verify_zerobounce(email, zerobounce_key))
         if reoon_key:
             channels.append(lambda: verify_reoon(email, reoon_key))
+        if treg_token:
+            channels.append(lambda: verify_treg(email, treg_token))
         if hunter_key:
             channels.append(lambda: verify_hunter(email, hunter_key))
         for channel in channels:
@@ -716,6 +758,15 @@ async def _verify_candidate(email: str, mx_type: str, env) -> tuple[Optional[str
         return "verified", catch_all_seen
     if smtp is False:
         return "invalid", catch_all_seen
+
+    if treg_token:
+        verdict = await verify_treg(email, treg_token)
+        if verdict:
+            if verdict.get("catch_all"):
+                catch_all_seen = True
+            status = _status_from_verdict(verdict)
+            if status is not None:
+                return status, catch_all_seen
 
     if hunter_key:
         verdict = await verify_hunter(email, hunter_key)

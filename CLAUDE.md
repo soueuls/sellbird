@@ -93,6 +93,7 @@ INSTANTLY_API_KEY=
 REOON_API_KEY=              # 600 free/mo — best free tier
 ZEROBOUNCE_API_KEY=         # 100 free/mo — best for M365/Workspace catch-alls
 HUNTER_API_KEY=             # 50 free/mo + pattern lookup
+TREG_TOKEN=                 # Treg: paid per hit (~$0.00075), routes across ~20 verifiers
 
 # --- Discovery (optional — the free OpenStreetMap source needs no key) ---
 TINYFISH_API_KEY=                         # free web search (30/min, 500/hr); no rank signals

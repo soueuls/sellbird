@@ -33,6 +33,7 @@ class Env:
     def __init__(self, **kw):
         self.reoon_api_key = kw.get("reoon", "")
         self.zerobounce_api_key = kw.get("zerobounce", "")
+        self.treg_token = kw.get("treg", "")
 
 
 # ── pattern building / inference ──
@@ -219,6 +220,66 @@ async def test_find_email_inconclusive_is_guess_not_verified(state, monkeypatch)
     result = await find_email("Jane", "Doe", "acme.com", env=Env(), state=state)
     assert result.status == "guess"
     assert not result.verified
+
+
+@pytest.mark.asyncio
+async def test_find_email_verified_via_treg_alone(state, monkeypatch):
+    async def google_mx(domain):
+        return "aspmx.l.google.com"
+    monkeypatch.setattr(ef, "get_mx_host", google_mx)
+    monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
+
+    async def fake_treg(email, token):
+        assert token == "t"
+        return {"status": "valid", "catch_all": False}
+    monkeypatch.setattr(ef, "verify_treg", fake_treg)
+
+    result = await find_email("Jane", "Doe", "acme.com", env=Env(treg="t"), state=state)
+    assert result.status == "verified"
+
+
+@pytest.mark.asyncio
+async def test_treg_is_asked_only_after_the_free_verifiers(state, monkeypatch):
+    async def google_mx(domain):
+        return "aspmx.l.google.com"
+    monkeypatch.setattr(ef, "get_mx_host", google_mx)
+    monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
+    asked = []
+
+    async def fake_reoon(email, key):
+        asked.append("reoon")
+        return {"status": "valid", "catch_all": False}
+
+    async def fake_treg(email, token):
+        asked.append("treg")
+        return {"status": "valid", "catch_all": False}
+    monkeypatch.setattr(ef, "verify_reoon", fake_reoon)
+    monkeypatch.setattr(ef, "verify_treg", fake_treg)
+
+    result = await find_email(
+        "Jane", "Doe", "acme.com", env=Env(reoon="k", treg="t"), state=state
+    )
+    assert result.status == "verified"
+    assert asked == ["reoon"]
+
+
+@pytest.mark.asyncio
+async def test_small_host_falls_back_to_treg_when_smtp_cannot_tell(state, monkeypatch):
+    async def small_mx(domain):
+        return "mail.acme.com"
+    monkeypatch.setattr(ef, "get_mx_host", small_mx)
+    monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
+
+    async def smtp_unknown(email):
+        return None
+    monkeypatch.setattr(ef, "verify_email_smtp", smtp_unknown)
+
+    async def fake_treg(email, token):
+        return {"status": "invalid", "catch_all": False}
+    monkeypatch.setattr(ef, "verify_treg", fake_treg)
+
+    result = await find_email("Jane", "Doe", "acme.com", env=Env(treg="t"), state=state)
+    assert result.status == "invalid"
 
 
 # ── shared Hunter domain-search budget ──

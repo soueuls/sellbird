@@ -52,6 +52,7 @@ def test_http_client_loggers_do_not_echo_request_urls():
     (ef.verify_reoon, {"status": "safe", "is_catch_all": False}),
     (ef.verify_zerobounce, {"status": "valid", "sub_status": ""}),
     (ef.verify_hunter, {"data": {"status": "valid", "accept_all": False}}),
+    (ef.verify_treg, {"output": {"valid": True, "status": "valid"}}),
 ])
 async def test_a_verifier_call_does_not_log_the_key(monkeypatch, caplog, verify, body):
     transport = _mock_client(monkeypatch, body)
@@ -86,5 +87,36 @@ async def test_a_failed_request_is_logged_without_the_key(monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
     assert await ef.verify_reoon("pat@example.com", KEY) is None
     assert await ef.verify_zerobounce("pat@example.com", KEY) is None
+    assert await ef.verify_treg("pat@example.com", KEY) is None
     assert "failed" in caplog.text
     assert KEY not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_treg_sends_the_token_in_a_header_and_asks_for_a_decisive_verdict(monkeypatch):
+    transport = _mock_client(monkeypatch, {"output": {"valid": True, "status": "valid"}})
+    await ef.verify_treg("pat@example.com", KEY)
+    (request,) = transport.requests
+    assert KEY not in str(request.url)
+    assert request.headers.get("X-Treg-Token") == KEY
+    assert request.headers.get("X-Treg-Route-Decisive") == "true"
+    assert request.method == "POST"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output, expected", [
+    ({"valid": True, "status": "valid"}, {"status": "valid", "catch_all": False}),
+    ({"valid": False, "status": "invalid"}, {"status": "invalid", "catch_all": False}),
+    ({"status": "catch-all"}, {"status": "catch_all", "catch_all": True}),
+    ({"valid": False}, {"status": "invalid", "catch_all": False}),
+    ({"status": "unknown"}, {"status": "unknown", "catch_all": False}),
+])
+async def test_treg_verdicts_map_to_sellbird_statuses(monkeypatch, output, expected):
+    _mock_client(monkeypatch, {"output": output})
+    assert await ef.verify_treg("pat@example.com", KEY) == expected
+
+
+@pytest.mark.asyncio
+async def test_treg_answer_without_output_is_inconclusive(monkeypatch):
+    _mock_client(monkeypatch, {"error": "insufficient balance"})
+    assert await ef.verify_treg("pat@example.com", KEY) is None
